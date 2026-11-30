@@ -1,6 +1,6 @@
 <mxfile host="app.diagrams.net">
   <diagram name="Paquetes" id="yw_AIOB9kLl-tgx3HjcO">
-    <mxGraphModel dx="1760" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+    <mxGraphModel dx="2514" dy="1214" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -104,6 +104,17 @@
         </mxCell>
         <mxCell id="SkcHeqB2WmHAtb1oLKvd-35" edge="1" parent="1" source="SkcHeqB2WmHAtb1oLKvd-32" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.77;entryY=1.009;entryDx=0;entryDy=0;entryPerimeter=0;fontSize=12;defaultLabelBackgroundColor=page;startSize=8;endSize=8;endArrow=blockThin;endFill=0;" target="SkcHeqB2WmHAtb1oLKvd-5">
           <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="kBs4kGk166zHGBevo1j0-1" parent="1" style="shape=folder;fontStyle=1;tabWidth=80;tabHeight=24;tabPosition=left;html=1;whiteSpace=wrap;align=left;spacingLeft=6;verticalAlign=top;spacingTop=3;" value="monitors" vertex="1">
+          <mxGeometry height="110" width="210" x="1290" y="330" as="geometry" />
+        </mxCell>
+        <mxCell id="kBs4kGk166zHGBevo1j0-4" parent="kBs4kGk166zHGBevo1j0-1" style="html=1;whiteSpace=wrap;align=center;" value="&lt;b&gt;&lt;u&gt;Monitor&lt;/u&gt;&lt;/b&gt;" vertex="1">
+          <mxGeometry height="62.86" width="179.98" x="10.02" y="38.68" as="geometry" />
+        </mxCell>
+        <mxCell id="kBs4kGk166zHGBevo1j0-11" edge="1" parent="1" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=1.002;entryY=0.245;entryDx=0;entryDy=0;entryPerimeter=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;dashed=1;endArrow=open;endFill=0;" target="SkcHeqB2WmHAtb1oLKvd-14">
+          <mxGeometry relative="1" as="geometry">
+            <mxPoint x="1289.58" y="390" as="sourcePoint" />
+          </mxGeometry>
         </mxCell>
       </root>
     </mxGraphModel>
