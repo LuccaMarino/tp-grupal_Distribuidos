@@ -32,7 +32,7 @@ class WordCounter:
         signal.signal(signal.SIGTERM, self._handle_sigterm)
 
     def _on_recover(self, client_id, state, eofs, pending):
-        logging.info(
+        logging.debug(
             "Recovered state for client %s: stats=%s, received_eofs=%s, out_seq=%s, pending_sends=%d",
             client_id,
             state["stats"],

@@ -42,7 +42,7 @@ class Q4Joiner:
         signal.signal(signal.SIGTERM, self._handle_sigterm)
 
     def _on_recover(self, client_id, state, eofs, pending_sends):
-        logging.info(
+        logging.debug(
             "Recovered state for client %s: top_len=%d, eofs=%d/%d, pending_sends=%d",
             client_id,
             len(state["tops"]),
