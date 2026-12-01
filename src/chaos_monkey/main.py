@@ -5,24 +5,33 @@ import time
 from docker_client import DockerClient
 import logging
 
-INITIAL_DELAY_SECONDS = int(os.environ.get("INITIAL_DELAY_SECONDS", 10))
-MIN_INTERVAL_SECONDS = int(os.environ.get("MIN_INTERVAL_SECONDS", 10))
-MAX_INTERVAL_SECONDS = int(os.environ.get("MAX_INTERVAL_SECONDS", 90))
+INITIAL_DELAY_SECONDS = int(os.environ["INITIAL_DELAY_SECONDS"])
+MIN_INTERVAL_SECONDS = int(os.environ["MIN_INTERVAL_SECONDS"])
+MAX_INTERVAL_SECONDS = int(os.environ["MAX_INTERVAL_SECONDS"])
 
 class ChaosMonkey:
+    """
+    ChaosMonkey class that randomly kills containers with the label "chaos.monkey.enabled=true" at random intervals. It uses a Docker client to interact with the Docker API and perform the container kills.
+    """
     def __init__(self, docker_client):
+        """
+        Initialize the ChaosMonkey with a Docker client.
+        """
         self.docker_client = docker_client
 
     def run(self):
+        """
+        Run the Chaos Monkey process. It waits for an initial delay, then continuously selects a random target container to kill at random intervals.
+        """
         time.sleep(INITIAL_DELAY_SECONDS)
         while True:
             targets = self.docker_client.get_targets()
             if targets:
                 target = random.choice(targets)
-                logging.info( "Killing container: %s", target.name)
+                logging.info("Killing container: %s", target.name)
                 self.docker_client.kill(target)
             else:
-                logging.info( "No targets found to kill.")
+                logging.info("No targets found to kill.")
             interval = random.randint(MIN_INTERVAL_SECONDS, MAX_INTERVAL_SECONDS)
             logging.info( "Next kill in %d seconds", interval)
             time.sleep(interval)
