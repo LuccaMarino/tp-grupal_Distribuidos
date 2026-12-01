@@ -63,24 +63,33 @@ class ConsumerController:
         if member is not None:
             member.stop_consuming_threadsafe()
 
-def handle_client_request(connection):
+def handle_client_request(connection, clients_by_id, client_lock):
     """
     Handles incoming messages from the client. It receives Wikipedia articles and sends them to the output group. It also handles the end of records signal and sends an acknowledgment back to the client.
     """
     output_group = GroupSender(MOM_HOST, OUTPUT_GROUP, PARSER_AMOUNT)
     client_socket = connection.socket
+    registered = False
     try:
         while True:
             msg_type, data = message_protocol.external.recv_msg(client_socket)
             if msg_type == message_protocol.external.MsgType.WIKI_ARTICLE:
                 message_id, articles = data
                 serialized_message = connection.message_handler.serialize_article_message(articles, message_id)
+                if not registered:
+                    with client_lock:
+                        clients_by_id[connection.message_handler.client_id] = connection
+                    registered = True
                 output_group.send(serialized_message)
                 connection.outgoing.put((message_protocol.external.MsgType.ACK, message_id))
             elif msg_type == message_protocol.external.MsgType.END_OF_RECORDS:
                 message_id = data
                 logging.info("Received end of records signal.")
                 serialized_message = connection.message_handler.serialize_eof_message(message_id)
+                if not registered:
+                    with client_lock:
+                        clients_by_id[connection.message_handler.client_id] = connection
+                    registered = True
                 output_group.broadcast(serialized_message)
                 connection.outgoing.put((message_protocol.external.MsgType.ACK, message_id))
                 return
@@ -89,7 +98,6 @@ def handle_client_request(connection):
     except Exception as e:
         logging.error(e)
     finally:
-        ...
         output_group.close()
 
 
@@ -145,7 +153,7 @@ def handle_query_eof(outgoing, ended_querys, seen_results, client_id, query, sen
         if delete_condition_ready(client_id, ended_querys):
             del ended_querys[client_id]
 
-def handle_client_response(client_list, client_lock, consumer_controller):
+def handle_client_response(clients_by_id, client_lock, consumer_controller):
     """
     Handles incoming messages from the input group. It processes query results and end-of-query signals, delivering them to the appropriate client connections. It also manages acknowledgments and error handling.
     """
@@ -153,29 +161,29 @@ def handle_client_response(client_list, client_lock, consumer_controller):
     ended_querys = {}
     seen_results = {}   # client_id -> {query: set de message_id} de los resultados ya enviados al cliente
     def _consume_result(message, ack, nack):
-        client_index = 0
+        client_id = None
         try:
+            type_message, client_id, message_id, fields = message_protocol.internal.deserialize(message)
             with client_lock:
-                for connection in client_list:
-                    deserialized_message = connection.message_handler.deserialize_result_message(message)
-                    if not deserialized_message:
-                        client_index += 1
-                        continue
-                    type_message, client_id, message_id, fields = deserialized_message
-                    if type_message == message_protocol.internal.MsgType.QUERY_EOF:
-                        query, sender_id = fields
-                        handle_query_eof(connection.outgoing, ended_querys, seen_results, client_id, query, sender_id)
-                    else:
-                        query, records = fields
-                        if is_new_result(seen_results, client_id, query, message_id):
-                            connection.outgoing.put(( message_protocol.external.MsgType.QUERY_RESULT, (query, records),))
-                        else:
-                            logging.info(f"Discarding duplicate result {message_id} of query {query} for client {client_id}")
-                    break
+                connection = clients_by_id.get(client_id)
+            if connection is None:
+                ack()
+                return
+            if type_message == message_protocol.internal.MsgType.QUERY_EOF:
+                query, sender_id = fields
+                handle_query_eof(connection.outgoing, ended_querys, seen_results, client_id, query, sender_id)
+            else:
+                query, records = fields
+                if is_new_result(seen_results, client_id, query, message_id):
+                    connection.outgoing.put((message_protocol.external.MsgType.QUERY_RESULT, (query, records),))
+                else:
+                    logging.info(f"Discarding duplicate result {message_id} of query {query} for client {client_id}")
             ack()
         except socket.error:
             logging.error("The connection with the client was lost.")
-            client_list.pop(client_index)
+            if client_id is not None:
+                with client_lock:
+                    clients_by_id.pop(client_id, None)
             nack()
         except Exception as e:
             logging.error(e)
@@ -219,7 +227,7 @@ def handle_client_send(connection):
     finally:
         connection.closed.set()
 
-def handle_sigterm(server_socket, client_list, client_lock, sigterm_received):
+def handle_sigterm(server_socket, clients_by_id, client_lock, sigterm_received):
     """
     Handles the SIGTERM signal. It shuts down the server socket and signals all client connections to close their sockets and stop processing.
     """
@@ -229,7 +237,7 @@ def handle_sigterm(server_socket, client_list, client_lock, sigterm_received):
         pass
     sigterm_received.set()
     with client_lock:
-        for connection in client_list:
+        for connection in clients_by_id.values():
             try:
                 connection.socket.shutdown(socket.SHUT_RDWR)
                 connection.closed.set()
@@ -238,25 +246,23 @@ def handle_sigterm(server_socket, client_list, client_lock, sigterm_received):
                 pass
 
 def main():
-    client_list = []
+    clients_by_id = {}
     client_lock = threading.Lock()
     sigterm_received = threading.Event()
     consumer_controller = ConsumerController()
-    response_handler_thread = threading.Thread(target=handle_client_response,args=(client_list,client_lock, consumer_controller,),daemon=True)
+    response_handler_thread = threading.Thread(target=handle_client_response, args=(clients_by_id, client_lock, consumer_controller,), daemon=True)
     response_handler_thread.start()
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
         server_socket.bind((SERVER_HOST, SERVER_PORT))
         server_socket.listen()
-        signal.signal(signal.SIGTERM, lambda signum, frame: handle_sigterm(server_socket, client_list, client_lock, sigterm_received))
+        signal.signal(signal.SIGTERM, lambda signum, frame: handle_sigterm(server_socket, clients_by_id, client_lock, sigterm_received))
         while True:
             try:
                 client_socket, _ = server_socket.accept()
                 message_handler_instance = message_handler.MessageHandler()
                 connection = ClientConnection(client_socket, message_handler_instance)
-                with client_lock:
-                    client_list.append(connection)
                 threading.Thread(target=handle_client_send, args=(connection,), daemon=True).start()
-                threading.Thread(target=handle_client_request, args=(connection,), daemon=True).start()
+                threading.Thread(target=handle_client_request, args=(connection, clients_by_id, client_lock), daemon=True).start()
             except socket.error:
                 if sigterm_received.is_set():
                     logging.info("SIGTERM received. Shutting down the server...")
