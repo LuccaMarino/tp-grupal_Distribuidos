@@ -33,16 +33,37 @@ class Q5Joiner:
         self._sum_partial_length = GroupMember(MOM_HOST, SUM_PARTIAL_LENGTH_GROUP, ID)
         self._results_sender = GroupSender(MOM_HOST, RESULTS_GROUP, GATEWAY_AMOUNT)
         self._lock = threading.Lock()
+        self._send_lock = threading.Lock()
+        self._finalizing_clients = set()
         os.makedirs(STORAGE_PATH, exist_ok=True)
         os.makedirs(DATA_PATH, exist_ok=True)
-        self._storage = ClientStateStorage(STORAGE_PATH, lambda: {"total_words": 0,"total_articles": 0,"word_sum_eofs": [],"word_counter_eofs": [],"aof_size": 0})
+        self._storage = ClientStateStorage(
+            STORAGE_PATH,
+            lambda: {
+                "total_words": 0,
+                "total_articles": 0,
+                "word_sum_eofs": [],
+                "word_counter_eofs": [],
+                "aof_size": 0,
+            },
+        )
         self._storage.load(on_recover=self._on_recover)
+        clients_to_finalize = []
         with self._lock:
             for client_id in self._storage.get_client_ids():
-                self._check_processing_completion(client_id)
+                if self._mark_for_finalization_if_ready(client_id):
+                    clients_to_finalize.append(client_id)
+        for client_id in clients_to_finalize:
+            self._finalize_query(client_id)
         signal.signal(signal.SIGTERM, self._handle_sigterm)
 
     def _on_recover(self, client_id, state, eofs, pending_sends):
+        self._init_client_defaults(state)
+        file_path = self._client_file_path(client_id)
+        if os.path.exists(file_path):
+            os.truncate(file_path, state["aof_size"])
+
+    def _init_client_defaults(self, state):
         state.setdefault("total_words", 0)
         state.setdefault("total_articles", 0)
         state.setdefault("word_sum_eofs", [])
@@ -53,8 +74,8 @@ class Q5Joiner:
         finalization.setdefault("batch_index", 0)
         finalization.setdefault("eof_sent", False)
         finalization.setdefault("text_done", False)
-        os.truncate(self._client_file_path(client_id), state["aof_size"])
-
+        return state
+    
     def _handle_sigterm(self, signum, frame):
         """
         Handles the SIGTERM signal by stopping the input consumer threads for both new articles and sum partial length. This allows the joiner to finish processing any remaining messages before shutting down.
@@ -72,38 +93,50 @@ class Q5Joiner:
                 connection.close()
             except MessageMiddlewareCloseError as e:
                 logging.error(e)
-
+    
     def _client_file_path(self, client_id):
         """
         Returns the file path for the new articles of a given client.
         """
         return os.path.join(DATA_PATH, f"new_articles_client_{client_id}.txt")
 
+    def _ensure_state(self, client_id):
+        return self._init_client_defaults(self._storage.get_state(client_id))
+
+    def _is_client_active(self, client_id):
+        return not (self._storage.is_completed(client_id) or client_id in self._finalizing_clients)
+
+    def _mark_for_finalization_if_ready(self, client_id):
+        """
+        Marks the client for finalization if all expected EOFs have arrived.
+        Must be called while holding self._lock.
+        """
+        if not self._is_client_active(client_id):
+            return False
+        state = self._ensure_state(client_id)
+        if (
+            len(state["word_sum_eofs"]) >= EXPECTED_WORDSUM_EOFS
+            and len(state["word_counter_eofs"]) >= EXPECTED_WORDCOUNTER_EOFS
+        ):
+            self._finalizing_clients.add(client_id)
+            return True
+        return False
+
     def _process_new_articles(self, client_id, message_id, records):
-        """
-        Processes incoming new articles messages by appending the records to a file specific to the client. This allows persisting the new articles for each client in a separate file, which will be used later to compute the final results.
-        """
         with self._lock:
-            if self._storage.is_completed(client_id):
+            if not self._is_client_active(client_id):
                 return
             if self._storage.is_duplicate_msg(client_id, message_id):
                 logging.debug("Duplicate new-articles message %s for client %s, ignoring.", message_id, client_id)
                 return
 
-            file_path = self._client_file_path(client_id)
-            # with open(file_path, "a", encoding="utf-8") as f:
-                # for record in records:
-                #     url, length = record
-                #     f.write(f"{message_id}\t{url}\t{length}\n")
-                #f.flush()
+            state = self._ensure_state(client_id)
             payload = "".join(f"{message_id}\t{url}\t{length}\n" for url, length in records)
             if payload:
-                with open(file_path, "a", encoding="utf-8") as f:
+                with open(self._client_file_path(client_id), "a", encoding="utf-8") as f:
                     f.write(payload)
                     f.flush()
-                    os.fsync(f.fileno())
-                    file_size = f.tell()
-                    self._storage._states[client_id]["aof_size"] = file_size
+                    state["aof_size"] = f.tell()
             self._storage.mark_msg_seen(client_id, message_id)
             self._storage.persist(client_id)
 
@@ -112,8 +145,9 @@ class Q5Joiner:
         Processes incoming EOF messages for new articles by tracking the sender IDs for each client. If all expected EOFs have been received for a client, it checks if the processing is complete and finalizes the query if so.
         """
         logging.info(f"Received EOF from word sum {sender_id} for client {client_id}")
+        should_finalize = False
         with self._lock:
-            if self._storage.is_completed(client_id):
+            if not self._is_client_active(client_id):
                 return
             if self._storage.is_duplicate_eof(client_id, f"word_sum:{sender_id}"):
                 return
@@ -123,30 +157,8 @@ class Q5Joiner:
                 state["word_sum_eofs"].append(sender_id)
             self._storage.add_eof(client_id, message_id, f"word_sum:{sender_id}")
             self._storage.persist(client_id)
-            self._check_processing_completion(client_id)
-
-    def _ensure_state(self, client_id):
-        state = self._storage.get_state(client_id)
-        state.setdefault("total_words", 0)
-        state.setdefault("total_articles", 0)
-        state.setdefault("word_sum_eofs", [])
-        state.setdefault("word_counter_eofs", [])
-        state.setdefault("aof_size", 0)
-        finalization = state.setdefault("finalization", {})
-        finalization.setdefault("offset", 0)
-        finalization.setdefault("batch_index", 0)
-        finalization.setdefault("eof_sent", False)
-        finalization.setdefault("text_done", False)
-        return state
-
-    def _check_processing_completion(self, client_id):
-        """
-        Checks if all expected EOFs have been received for both new articles and sum partial length for a given client. If so, it computes the query finalization.
-        """
-        state = self._ensure_state(client_id)
-        new_articles_done = len(state["word_sum_eofs"]) >= EXPECTED_WORDSUM_EOFS
-        sum_partial_length_done = len(state["word_counter_eofs"]) >= EXPECTED_WORDCOUNTER_EOFS
-        if new_articles_done and sum_partial_length_done:
+            should_finalize = self._mark_for_finalization_if_ready(client_id)
+        if should_finalize:
             self._finalize_query(client_id)
 
     def _process_sum_partial_length(self, client_id, message_id, totals):
@@ -155,7 +167,7 @@ class Q5Joiner:
         """
         words, articles = totals
         with self._lock:
-            if self._storage.is_completed(client_id):
+            if not self._is_client_active(client_id):
                 return
             if self._storage.is_duplicate_msg(client_id, message_id):
                 logging.debug("Duplicate sum-partial message %s for client %s, ignoring.", message_id, client_id)
@@ -171,8 +183,9 @@ class Q5Joiner:
         Processes incoming EOF messages for sum partial length by tracking the sender IDs for each client. If all expected EOFs have been received for a client, it checks if the processing is complete and finalizes the query if so.
         """
         logging.info(f"Received EOF from {sender_id} for client {client_id}")
+        should_finalize = False
         with self._lock:
-            if self._storage.is_completed(client_id):
+            if not self._is_client_active(client_id):
                 return
             if self._storage.is_duplicate_eof(client_id, f"word_counter:{sender_id}"):
                 return
@@ -182,101 +195,129 @@ class Q5Joiner:
                 state["word_counter_eofs"].append(sender_id)
             self._storage.add_eof(client_id, message_id, f"word_counter:{sender_id}")
             self._storage.persist(client_id)
-            self._check_processing_completion(client_id)
+            should_finalize = self._mark_for_finalization_if_ready(client_id)
+        if should_finalize:
+            self._finalize_query(client_id)
+
+    def _parse_article_line(self, client_id, raw_line, offset):
+        """
+        Parses a line from the new articles file, extracting the URL and length of the article. It handles potential errors in decoding and formatting, logging any issues encountered. If the line is valid, it returns a tuple containing the URL and length; otherwise, it returns None.
+        """
+        try:
+            line = raw_line.decode("utf-8").rstrip("\r\n")
+        except UnicodeDecodeError:
+            logging.error("Discarding malformed UTF-8 article record for client %s at offset %d", client_id, offset)
+            return None
+        fields = line.split("\t")
+        if len(fields) == 3:
+            _article_message_id, url, length_str = fields
+        elif len(fields) == 2:
+            url, length_str = fields
+        else:
+            logging.error("Discarding malformed article record for client %s: %r", client_id, line)
+            return None
+        try:
+            return url, int(length_str)
+        except ValueError:
+            logging.error("Discarding malformed article length for client %s: %r", client_id, length_str)
+            return None
+
+    def _read_next_batch(self, f, client_id, old_articles_average):
+        """
+        Reads the next batch of articles from the file, filtering out those with lengths less than or equal to the average length of old articles. It returns a list of valid articles, the new file offset, and a boolean indicating whether the end of the file has been reached.
+        """
+        batch = []
+        text_done = False
+        while len(batch) < BATCH_SIZE:
+            raw_line = f.readline()
+            if not raw_line:
+                text_done = True
+                break
+            parsed = self._parse_article_line(client_id, raw_line, f.tell())
+            if parsed is None:
+                continue
+            url, length = parsed
+            if length > old_articles_average:
+                batch.append([url, length])
+
+        return batch, f.tell(), text_done
+
+    def _send_and_persist_results(self, client_id, file_path, finalization, old_articles_average):
+        """
+        Sends the accumulated results for a client in batches to the gateway and persists the finalization state. It reads the new articles file, filters articles based on their length compared to the average length of old articles, and sends each batch as a serialized message. The method also updates the finalization state with the current offset, batch index, and whether all text has been processed.
+        """
+        if finalization["text_done"]:
+            return
+        if not os.path.exists(file_path):
+            with self._lock:
+                finalization["text_done"] = True
+                self._storage.persist(client_id)
+            return
+        offset = finalization["offset"]
+        batch_index = finalization["batch_index"]
+        text_done = False
+        with open(file_path, "rb") as f:
+            f.seek(offset)
+            while not text_done:
+                batch, offset, text_done = self._read_next_batch(f, client_id, old_articles_average)
+                if batch:
+                    message = message_protocol.internal.serialize_query_result(
+                        client_id,
+                        message_protocol.internal.Query.Q5,
+                        batch,
+                        message_id=f"q5_join_{ID}.{batch_index}",
+                    )
+                    with self._send_lock:
+                        self._results_sender.send(message)
+                    batch_index += 1
+                with self._lock:
+                    finalization["offset"] = offset
+                    finalization["batch_index"] = batch_index
+                    finalization["text_done"] = text_done
+                    self._storage.persist(client_id)
+
+    def _send_and_persist_eof(self, client_id, finalization):
+        """
+        Sends an EOF message to the gateway for a client and persists the finalization state. It checks if the EOF has already been sent, and if not, it serializes and broadcasts the EOF message. The method then updates the finalization state to indicate that the EOF has been sent and persists this information.
+        """
+        if finalization["eof_sent"]:
+            return
+        eof_message = message_protocol.internal.serialize_query_eof(
+            client_id,
+            message_protocol.internal.Query.Q5,
+            ID,
+            message_id=f"q5_join_{ID}.eof",
+        )
+        with self._send_lock:
+            self._results_sender.broadcast(eof_message)
+        with self._lock:
+            finalization["eof_sent"] = True
+            self._storage.persist(client_id)
 
     def _finalize_query(self, client_id):
         """
-        Finalizes the query using one durable pending send at a time.
+        Finalizes the query for a client by calculating the average length of old articles, sending the accumulated results in batches to the gateway, and sending an EOF message. It also cleans up the new articles file and marks the client as completed in the storage. The method ensures thread-safe operations using locks and handles any exceptions that may occur during the finalization process.
         """
-        if self._storage.is_completed(client_id):
-            return
-        logging.info("Finalizing query for client %s", client_id)
-        state = self._ensure_state(client_id)
-        total_words = state["total_words"]
-        total_articles = state["total_articles"]
-        old_articles_average = (total_words / total_articles) if total_articles > 0 else 0.0
-        file_path = self._client_file_path(client_id)
-        while True:
-            pending = self._storage.get_pending_sends(client_id)
-            if pending:
-                item = pending[0]
-                if item["type"] == "QUERY_RESULT":
-                    message = message_protocol.internal.serialize_query_result(client_id,message_protocol.internal.Query.Q5,item["records"],message_id=item["message_id"],)
-                    self._results_sender.send(message)
-                    self._storage.remove_pending_send(client_id)
-                    finalization = state["finalization"]
-                    finalization["offset"] = item["next_offset"]
-                    finalization["batch_index"] = item["batch_index"] + 1
-                    finalization["text_done"] = item["text_done"]
-                    self._storage.persist(client_id)
-                    continue
-                if item["type"] == "QUERY_EOF":
-                    message = message_protocol.internal.serialize_query_eof(client_id, message_protocol.internal.Query.Q5, ID, message_id=item["message_id"],)
-                    self._results_sender.broadcast(message)
-                    self._storage.remove_pending_send(client_id)
-                    state["finalization"]["eof_sent"] = True
-                    self._storage.persist(client_id)
-                    continue
-                logging.error("Discarding unexpected pending send for client %s: %r", client_id, item)
-                self._storage.remove_pending_send(client_id)
-                self._storage.persist(client_id)
-                continue
-            finalization = state["finalization"]
-            if finalization["eof_sent"]:
-                if os.path.exists(file_path):
-                    os.remove(file_path)
+        try:
+            with self._lock:
+                if self._storage.is_completed(client_id):
+                    return
+                state = self._ensure_state(client_id)
+                total_words = state["total_words"]
+                total_articles = state["total_articles"]
+                finalization = state["finalization"]
+            logging.info("Finalizing query for client %s", client_id)
+            old_articles_average = (total_words / total_articles) if total_articles > 0 else 0.0
+            file_path = self._client_file_path(client_id)
+            self._send_and_persist_results(client_id, file_path, finalization, old_articles_average)
+            self._send_and_persist_eof(client_id, finalization)
+            if os.path.exists(file_path):
+                os.remove(file_path)
+            with self._lock:
                 self._storage.mark_completed(client_id)
-                return
-            if not finalization["text_done"]:
-                if not os.path.exists(file_path):
-                    finalization["text_done"] = True
-                    self._storage.persist(client_id)
-                    continue
-                batch = []
-                next_offset = finalization["offset"]
-                text_done = False
-                with open(file_path, "rb") as f:
-                    f.seek(finalization["offset"])
-                    while True:
-                        raw_line = f.readline()
-                        if not raw_line:
-                            text_done = True
-                            next_offset = f.tell()
-                            break
-                        next_offset = f.tell()
-                        try:
-                            line = raw_line.decode("utf-8").rstrip("\r\n")
-                        except UnicodeDecodeError:
-                            logging.error("Discarding malformed UTF-8 article record for client %s at offset %d", client_id, next_offset)
-                            continue
-                        fields = line.split("\t")
-                        if len(fields) == 3:
-                            _article_message_id, url, length_str = fields
-                        elif len(fields) == 2:
-                            url, length_str = fields
-                        else:
-                            logging.error("Discarding malformed article record for client %s: %r", client_id, line)
-                            continue
-                        try:
-                            length = int(length_str)
-                        except ValueError:
-                            logging.error("Discarding malformed article length for client %s: %r", client_id, length_str)
-                            continue
-                        if length > old_articles_average:
-                            batch.append([url, length])
-                            if len(batch) >= BATCH_SIZE:
-                                break
-                if batch:
-                    batch_index = finalization["batch_index"]
-                    self._storage.enqueue_sends(client_id, [{"type": "QUERY_RESULT","message_id": f"q5_join_{ID}.{batch_index}","batch_index": batch_index,"records": batch,"next_offset": next_offset,"text_done": text_done,}])
-                    self._storage.persist(client_id)
-                    continue
-                finalization["offset"] = next_offset
-                finalization["text_done"] = text_done
-                self._storage.persist(client_id)
-                continue
-            self._storage.enqueue_sends(client_id, [{"type": "QUERY_EOF","message_id": f"q5_join_{ID}.eof",}])
-            self._storage.persist(client_id)
+        finally:
+            with self._lock:
+                self._finalizing_clients.discard(client_id)
 
     def _process_new_articles_message(self, message, ack, nack):
         """
@@ -323,7 +364,7 @@ class Q5Joiner:
         Starts the Q5Joiner service by creating and starting two threads for consuming messages from the new articles and sum partial length group members. It waits for both threads to finish and ensures proper cleanup by closing the connections.
         """
         t1 = threading.Thread(target=self._new_articles.start_consuming, args=(self._process_new_articles_message,))
-        t2 = threading.Thread( target=self._sum_partial_length.start_consuming, args=(self._process_sum_partial_length_message,))
+        t2 = threading.Thread(target=self._sum_partial_length.start_consuming, args=(self._process_sum_partial_length_message,))
 
         t1.start()
         t2.start()

@@ -98,7 +98,7 @@ class Q3Aggregator:
         """
         Restores the bucket storage of a client recovered from disk, using the bucket generations of its last checkpoint.
         """
-        logging.info(f"Recovered client {client_id}: {len(eofs)} EOFs received, {len(pending_sends)} pending sends")
+        logging.debug(f"Recovered client {client_id}: {len(eofs)} EOFs received, {len(pending_sends)} pending sends")
         self._storages_by_client[client_id] = BucketStorage(STORAGE_PATH, client_id, BUCKET_AMOUNT, state["generations"])
 
     def _remove_completed_clients(self):
