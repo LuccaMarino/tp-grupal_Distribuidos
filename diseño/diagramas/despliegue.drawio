@@ -1,6 +1,6 @@
 <mxfile host="app.diagrams.net">
   <diagram name="Page-1" id="yFsIR5I_UBfekKV4qWzR">
-    <mxGraphModel dx="2133" dy="1030" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
+    <mxGraphModel dx="1214" dy="586" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -88,11 +88,28 @@
         <mxCell id="yqeXblUxDUtywy0_gUux-26" edge="1" parent="1" source="yqeXblUxDUtywy0_gUux-5" style="endArrow=classic;startArrow=classic;html=1;" target="yqeXblUxDUtywy0_gUux-7" value="AMQP">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="yqeXblUxDUtywy0_gUux-27" edge="1" parent="1" source="yqeXblUxDUtywy0_gUux-7" style="endArrow=classic;startArrow=classic;html=1;" target="yqeXblUxDUtywy0_gUux-9" value="AMQP">
+        <mxCell id="yqeXblUxDUtywy0_gUux-27" edge="1" parent="1" source="yqeXblUxDUtywy0_gUux-7" style="endArrow=classic;startArrow=classic;html=1;entryX=0;entryY=0.569;entryDx=0;entryDy=0;entryPerimeter=0;" target="yqeXblUxDUtywy0_gUux-9" value="AMQP">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="yqeXblUxDUtywy0_gUux-28" edge="1" parent="1" source="yqeXblUxDUtywy0_gUux-13" style="endArrow=classic;html=1;dashed=1;" target="yqeXblUxDUtywy0_gUux-24" value="HTTPS">
           <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="IMX4N6dcTqBkzwCk9mnO-1" parent="1" style="shape=cube;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;darkOpacity=0.05;darkOpacity2=0.1;size=12;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Nodos de monitoreo" vertex="1">
+          <mxGeometry height="160" width="260" x="1600" y="220" as="geometry" />
+        </mxCell>
+        <mxCell id="IMX4N6dcTqBkzwCk9mnO-14" parent="1" style="shape=cube;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;darkOpacity=0.05;darkOpacity2=0.1;size=10;verticalAlign=top;align=left;spacingLeft=8;fontStyle=1;" value="Nodo monitor" vertex="1">
+          <mxGeometry height="102" width="215" x="1630" y="270" as="geometry" />
+        </mxCell>
+        <mxCell id="IMX4N6dcTqBkzwCk9mnO-15" parent="IMX4N6dcTqBkzwCk9mnO-14" style="html=1;dropTarget=0;whiteSpace=wrap;shape=module;jettyWidth=8;jettyHeight=4;" value="&amp;lt;&amp;lt;container&amp;gt;&amp;gt;&lt;br&gt;monitor xN" vertex="1">
+          <mxGeometry height="46.75" width="175" x="20" y="38.25" as="geometry" />
+        </mxCell>
+        <mxCell id="IMX4N6dcTqBkzwCk9mnO-18" edge="1" parent="1" source="IMX4N6dcTqBkzwCk9mnO-1" style="edgeStyle=none;curved=1;rounded=0;curveGeometry=1;orthogonalLoop=1;jettySize=auto;html=1;entryX=1;entryY=0.5;entryDx=0;entryDy=6;entryPerimeter=0;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;startSize=8;endSize=8;" target="yqeXblUxDUtywy0_gUux-9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="IMX4N6dcTqBkzwCk9mnO-19" connectable="0" parent="IMX4N6dcTqBkzwCk9mnO-18" style="edgeLabel;html=1;align=center;verticalAlign=middle;resizable=0;points=[];inheritText=1;fontSize=12;defaultLabelBackgroundColor=page;labelPadding=0 4;" value="UDP" vertex="1">
+          <mxGeometry relative="1" x="-0.0185" y="3" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
         </mxCell>
       </root>
     </mxGraphModel>
