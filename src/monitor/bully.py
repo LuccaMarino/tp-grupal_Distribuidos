@@ -60,6 +60,9 @@ class BullyElection:
         self._trigger_election()
 
     def stop(self):
+        """
+        Stops the Bully election algorithm by setting the stop_event, closing the socket, shutting down the executor, and joining all threads. This will cause the monitor to stop participating in elections and cease sending or receiving messages.
+        """
         self._stop_event.set()
         try:
             self._socket.close()

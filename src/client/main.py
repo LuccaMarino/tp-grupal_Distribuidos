@@ -6,6 +6,7 @@ import socket
 import time
 import threading
 import csv
+import gc
 from common import message_protocol
 
 SERVER_HOST = os.environ["SERVER_HOST"]
@@ -29,6 +30,7 @@ QUERY_OUTPUTS = {
 
 PRINT_INTERVAL = 10000  # Print progress every 10000 articles sent
 NEXT_MESSAGE_ID = 1
+MAX_IN_FLIGHT = 50
 
 class Client:
 
@@ -49,6 +51,7 @@ class Client:
             self.csv_writers[query] = writer
         self.finished_queries = set()
         self._next_message_id = NEXT_MESSAGE_ID
+        self._in_flight = threading.Semaphore(MAX_IN_FLIGHT)
 
     def _next_id(self):
         """
@@ -64,6 +67,7 @@ class Client:
         """
         logging.info("SIGTERM received. Closing client...")
         self.closed.set()
+        self._in_flight.release()
         self.disconnect()
         if self._prev_sigterm_handler:
             self._prev_sigterm_handler(signum, frame)
@@ -112,12 +116,11 @@ class Client:
         - QUERY_RESULT: Writes the query result to the corresponding CSV file.
         - END_OF_QUERY_RESULTS: Marks the query as finished.
         """
-        ack_count = 0
         try:
             while not self.closed.is_set():
                 msg_type, data = message_protocol.external.recv_msg(self.server_socket)
                 if msg_type == message_protocol.external.MsgType.ACK:
-                    ack_count += 1
+                    self._in_flight.release()
                 elif msg_type == message_protocol.external.MsgType.QUERY_RESULT:
                     _, query, result = data
                     self.write_query_result(query, result)
@@ -133,11 +136,12 @@ class Client:
                 logging.error(f"Error receiving messages: {e}")
         finally:
             self.closed.set()
+            self._in_flight.release()
 
-    """
-    Sends Wikipedia articles from Parquet files in the specified input directory to the server in batches. After sending all articles, it sends an END_OF_RECORDS message to indicate completion.
-    """
     def send_wikipedia_articles(self, input_dir):
+        """
+        Sends Wikipedia articles from Parquet files in the specified input directory to the server in batches. After sending all articles, it sends an END_OF_RECORDS message to indicate completion.
+        """
         parquet_files = [
             os.path.join(input_dir, f)
             for f in os.listdir(input_dir)
@@ -150,7 +154,10 @@ class Client:
             total_articles = parquet_file.metadata.num_rows
             logging.info(f"Sending {total_articles} articles from {filename}...")
             sent_count = 0
-            for batch in parquet_file.iter_batches(batch_size=BATCH_SIZE):
+            for batch in parquet_file.iter_batches(batch_size=BATCH_SIZE, use_threads=False):
+                if self.closed.is_set():
+                    return
+                self._in_flight.acquire()
                 article_list = batch.to_pylist()
                 message_id = self._next_id()
                 message_protocol.external.send_msg(
@@ -160,8 +167,12 @@ class Client:
                     article_list
                 )
                 sent_count += len(article_list)
+                del article_list, batch
                 if sent_count % PRINT_INTERVAL == 0:
                     print(f"{filename}: {sent_count} / {total_articles} articles sent to gateway.")
+            del parquet_file
+            gc.collect()
+        self._in_flight.acquire()
         message_protocol.external.send_msg(
             self.server_socket,
             message_protocol.external.MsgType.END_OF_RECORDS,
@@ -182,7 +193,7 @@ def main():
     start_time = time.perf_counter()
     try:
         client.connect(SERVER_HOST, SERVER_PORT)
-        receiver = threading.Thread(target=client.receive_messages,daemon=True)
+        receiver = threading.Thread(target=client.receive_messages, daemon=True)
         receiver.start()
         client.send_wikipedia_articles(INPUT_DIR)
         receiver.join()
