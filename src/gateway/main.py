@@ -22,6 +22,8 @@ EXPECTED_QUERY_EOFS = {
     message_protocol.internal.Query.Q1: PARSER_AMOUNT,
     message_protocol.internal.Query.Q2: IMAGE_DOWNLOADER_AMOUNT * PARSER_AMOUNT,
     message_protocol.internal.Query.Q3: Q3_AGGREGATOR_AMOUNT,
+    message_protocol.internal.Query.Q4: 1,  # Q4 joiner
+    message_protocol.internal.Query.Q5: 1,  # Q5 joiner
 }
 
 class ClientConnection:
@@ -138,14 +140,13 @@ def handle_query_eof(outgoing, ended_querys, seen_results, client_id, query, sen
     """
     Handles the end of a query for a specific client.
     """
-    if query not in EXPECTED_QUERY_EOFS:
-        outgoing.put((message_protocol.external.MsgType.END_OF_QUERY_RESULTS, query))
-        forget_query_results(seen_results, client_id, query)
-        return
     if client_id not in ended_querys:
         ended_querys[client_id] = {}
     if query not in ended_querys[client_id]:
         ended_querys[client_id][query] = set()
+    if sender_id in ended_querys[client_id][query]:
+        logging.info(f"Discarding duplicate EOF from {sender_id} of query {query} for client {client_id}")
+        return
     ended_querys[client_id][query].add(sender_id)
     if len(ended_querys[client_id][query]) == EXPECTED_QUERY_EOFS[query]:
         outgoing.put((message_protocol.external.MsgType.END_OF_QUERY_RESULTS, query))
