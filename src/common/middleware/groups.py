@@ -60,6 +60,12 @@ class GroupSender:
             items_by_member[member_id][key] = value
         for member_id, member_items in items_by_member.items():
             self._send_to_member(member_id, build_message(member_items))
+            
+    def send_by_key(self, key, message):
+        """
+        Sends a message to the member assigned to the given key. The same key will always be sent to the same member, regardless of which sender sends it or how many times it is sent.
+        """
+        self._send_to_member(self._member_for(key), message)
 
     def broadcast(self, message):
         """

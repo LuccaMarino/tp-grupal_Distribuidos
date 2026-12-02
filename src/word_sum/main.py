@@ -123,7 +123,9 @@ class WordSum:
         self._q3_aggregators.send_partitioned(languages_by_word, build_languages_message)
         self._q4_aggregators.send_partitioned(totals_by_word, build_totals_message)
         if old_lengths:
-            self._word_counters.send(message_protocol.internal.serialize_data(client_id, old_lengths, message_id=message_id,))
+            # Se envia por clave y no round-robin, porque tras una caída el round-robin se reinicia 
+            # y el mismo mensaje podría ir a otro word_counter, que lo contaría de nuevo
+            self._word_counters.send_by_key(message_id, message_protocol.internal.serialize_data(client_id, old_lengths, message_id=message_id,))
         if new_articles:
             self._q5_joiner.send(message_protocol.internal.serialize_data(client_id, new_articles, message_id=message_id,))
         
