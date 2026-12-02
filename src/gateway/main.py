@@ -135,10 +135,20 @@ def forget_query_results(seen_results, client_id, query):
         seen_results[client_id].pop(query, None)
         if len(seen_results[client_id]) == 0:
             del seen_results[client_id]
+            
+def query_ended(ended_querys, client_id, query):
+    """
+    Returns True if all the expected EOFs of a query were already received for a given client.
+    """
+    if client_id not in ended_querys:
+        return False
+    if query not in ended_querys[client_id]:
+        return False
+    return len(ended_querys[client_id][query]) == EXPECTED_QUERY_EOFS[query]
 
 def handle_query_eof(outgoing, ended_querys, seen_results, client_id, query, sender_id):
     """
-    Handles the end of a query for a specific client.
+    Handles the end of a query for a specific client. Returns True if all the queries of the client have ended.
     """
     if client_id not in ended_querys:
         ended_querys[client_id] = {}
@@ -146,13 +156,15 @@ def handle_query_eof(outgoing, ended_querys, seen_results, client_id, query, sen
         ended_querys[client_id][query] = set()
     if sender_id in ended_querys[client_id][query]:
         logging.info(f"Discarding duplicate EOF from {sender_id} of query {query} for client {client_id}")
-        return
+        return False
     ended_querys[client_id][query].add(sender_id)
     if len(ended_querys[client_id][query]) == EXPECTED_QUERY_EOFS[query]:
         outgoing.put((message_protocol.external.MsgType.END_OF_QUERY_RESULTS, query))
         forget_query_results(seen_results, client_id, query)
         if delete_condition_ready(client_id, ended_querys):
             del ended_querys[client_id]
+            return True
+    return False
 
 def handle_client_response(clients_by_id, client_lock, consumer_controller):
     """
@@ -172,10 +184,16 @@ def handle_client_response(clients_by_id, client_lock, consumer_controller):
                 return
             if type_message == message_protocol.internal.MsgType.QUERY_EOF:
                 query, sender_id = fields
-                handle_query_eof(connection.outgoing, ended_querys, seen_results, client_id, query, sender_id)
+                client_finished = handle_query_eof(connection.outgoing, ended_querys, seen_results, client_id, query, sender_id)
+                if client_finished:
+                    with client_lock:
+                        clients_by_id.pop(client_id, None)
+                    connection.outgoing.put(None)
             else:
                 query, records = fields
-                if is_new_result(seen_results, client_id, query, message_id):
+                if query_ended(ended_querys, client_id, query):
+                    logging.info(f"Discarding result {message_id} of ended query {query} for client {client_id}")
+                elif is_new_result(seen_results, client_id, query, message_id):
                     connection.outgoing.put((message_protocol.external.MsgType.QUERY_RESULT, (query, records),))
                 else:
                     logging.info(f"Discarding duplicate result {message_id} of query {query} for client {client_id}")
