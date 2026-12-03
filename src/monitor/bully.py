@@ -7,9 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from common.message_protocol import monitor as monitor_protocol
 from common.message_protocol.monitor import BullyMessageType
 
-LEADER_HEARTBEAT_INTERVAL = 1.0
-LEADER_TIMEOUT = 5.0
-ELECTION_TIMEOUT = 1.0
+LEADER_HEARTBEAT_INTERVAL = 0.3
+LEADER_TIMEOUT = 1.5
+ELECTION_TIMEOUT = 0.5
 
 DEFAULT_HOST = "0.0.0.0"
 MAX_WORKERS = 4
@@ -177,9 +177,19 @@ class BullyElection:
             sender_host = self.peers.get(sender_id)
             if sender_host:
                 self._send(sender_host, BullyMessageType.ALIVE)
-            if self.is_leader():
+            with self._lock:
+                current_leader = self._leader_id
+                elapsed = time.monotonic() - self._last_leader_heartbeat
+            if current_leader == self.id:
                 if sender_host:
                     self._send(sender_host, BullyMessageType.COORDINATOR)
+            elif current_leader is not None and current_leader > self.id and elapsed <= LEADER_TIMEOUT:
+                logging.debug(
+                    "Monitor %d responded ALIVE to %d; active leader %d is healthy",
+                    self.id,
+                    sender_id,
+                    current_leader,
+                )
             else:
                 self._trigger_election()
 
