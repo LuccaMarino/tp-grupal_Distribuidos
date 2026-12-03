@@ -65,7 +65,7 @@ class ImageDownloader:
             except requests.HTTPError as e:
                 status_code = e.response.status_code
                 if status_code not in STATUS_CODES_TO_RETRY:
-                    logging.error("ERROR for URL %s: HTTP status code %d", url, status_code)
+                    #logging.error("ERROR for URL %s: HTTP status code %d", url, status_code)
                     return False, "ERROR: HTTP Error"
                 if status_code == TOO_MANY_REQUESTS_STATUS_CODE:
                     retry_after = e.response.headers.get("Retry-After")
@@ -73,11 +73,11 @@ class ImageDownloader:
                 else:
                     delay = RETRY_DELAY * (2 ** attempt)
                 if attempt == (MAX_RETRIES - 1):
-                    logging.error("Max retries exceeded for URL %s", url)
+                    #logging.error("Max retries exceeded for URL %s", url)
                     return False, "ERROR: HTTP max retries exceeded"
             except (requests.Timeout, requests.RequestException):
                 if attempt == (MAX_RETRIES - 1):
-                    logging.error("Max retries exceeded for URL %s", url)
+                    #logging.error("Max retries exceeded for URL %s", url)
                     return False, "ERROR: HTTP max retries exceeded"
                 delay = RETRY_DELAY * (2 ** attempt)
             if attempt < MAX_RETRIES - 1:
