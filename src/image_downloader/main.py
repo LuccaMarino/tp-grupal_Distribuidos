@@ -23,6 +23,7 @@ STATUS_CODES_TO_RETRY = {429, 500, 502, 503, 504}
 TOO_MANY_REQUESTS_STATUS_CODE = 429
 RATE_LIMITING_DELAY = 0.125  # 8 requests per second
 MAX_IMAGES = 4
+REQUEST_TIMEOUT = 2 # seconds
 
 class ImageDownloader:
     """
@@ -59,13 +60,13 @@ class ImageDownloader:
         """
         for attempt in range(MAX_RETRIES):
             try:
-                response = requests.get(url, headers={"User-Agent": USER_AGENT},timeout=15,)
+                response = requests.get(url, headers={"User-Agent": USER_AGENT},timeout=REQUEST_TIMEOUT,)
                 response.raise_for_status()
                 return True, response.content
             except requests.HTTPError as e:
                 status_code = e.response.status_code
                 if status_code not in STATUS_CODES_TO_RETRY:
-                    #logging.error("ERROR for URL %s: HTTP status code %d", url, status_code)
+                    logging.error("ERROR for URL %s: HTTP status code %d", url, status_code)
                     return False, "ERROR: HTTP Error"
                 if status_code == TOO_MANY_REQUESTS_STATUS_CODE:
                     retry_after = e.response.headers.get("Retry-After")
@@ -73,11 +74,13 @@ class ImageDownloader:
                 else:
                     delay = RETRY_DELAY * (2 ** attempt)
                 if attempt == (MAX_RETRIES - 1):
-                    #logging.error("Max retries exceeded for URL %s", url)
+                    logging.error("Max retries exceeded for URL %s", url)
                     return False, "ERROR: HTTP max retries exceeded"
-            except (requests.Timeout, requests.RequestException):
+            except requests.Timeout:
+                return False, "ERROR: HTTP max retries exceeded"
+            except requests.RequestException:
                 if attempt == (MAX_RETRIES - 1):
-                    #logging.error("Max retries exceeded for URL %s", url)
+                    logging.error("Max retries exceeded for URL %s", url)
                     return False, "ERROR: HTTP max retries exceeded"
                 delay = RETRY_DELAY * (2 ** attempt)
             if attempt < MAX_RETRIES - 1:
@@ -104,10 +107,10 @@ class ImageDownloader:
             success, image_content = self.download_image(image_url)
             if success:
                 image_content_b64 = base64.b64encode(image_content).decode("ascii")
+                time.sleep(RATE_LIMITING_DELAY)
             else:
                 image_content_b64 = image_content
             images.append([name, url, image_content_b64])
-            time.sleep(RATE_LIMITING_DELAY)
             if len(images) >= MAX_IMAGES:
                 self.output_group.send(message_protocol.internal.serialize_query_result(client_id, message_protocol.internal.Query.Q2, images, message_id=f"{message_id}.{batch_idx}",))
                 batch_idx += 1
