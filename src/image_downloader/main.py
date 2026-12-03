@@ -59,7 +59,7 @@ class ImageDownloader:
         """
         for attempt in range(MAX_RETRIES):
             try:
-                response = requests.get(url, headers={"User-Agent": USER_AGENT},timeout=15,)
+                response = requests.get(url, headers={"User-Agent": USER_AGENT},timeout=2,)
                 response.raise_for_status()
                 return True, response.content
             except requests.HTTPError as e:
@@ -69,7 +69,7 @@ class ImageDownloader:
                     return False, "ERROR: HTTP Error"
                 if status_code == TOO_MANY_REQUESTS_STATUS_CODE:
                     retry_after = e.response.headers.get("Retry-After")
-                    delay = float(retry_after) if retry_after else max(3.0, RETRY_DELAY * (2 ** attempt))
+                    delay = float(retry_after) if retry_after else max(1.0, RETRY_DELAY * (2 ** attempt))
                 else:
                     delay = RETRY_DELAY * (2 ** attempt)
                 if attempt == (MAX_RETRIES - 1):
