@@ -155,8 +155,8 @@ services:
       GATEWAY_AMOUNT: 1
       INPUT_GROUP: "images_group"
       OUTPUT_GROUP: "results_group"
-      MAX_RETRIES: 4
-      RETRY_DELAY: 0.6
+      MAX_RETRIES: 1
+      RETRY_DELAY: 0.2
     depends_on:
       parser_0:
         condition: service_started
