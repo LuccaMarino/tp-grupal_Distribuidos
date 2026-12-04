@@ -199,6 +199,23 @@ class Q5Joiner:
         if should_finalize:
             self._finalize_query(client_id)
 
+    def _process_abort(self, client_id):
+        """
+        Cleans up the new_articles file and persisted state for an aborted client.
+        """
+        with self._lock:
+            if self._storage.is_completed(client_id):
+                return
+            logging.debug(f"Aborting and cleaning up client {client_id}")
+            self._finalizing_clients.discard(client_id)
+            file_path = self._client_file_path(client_id)
+            if os.path.exists(file_path):
+                try:
+                    os.remove(file_path)
+                except OSError as e:
+                    logging.error(f"Error removing file {file_path}: {e}")
+            self._storage.mark_completed(client_id)
+
     def _parse_article_line(self, client_id, raw_line, offset):
         """
         Parses a line from the new articles file, extracting the URL and length of the article. It handles potential errors in decoding and formatting, logging any issues encountered. If the line is valid, it returns a tuple containing the URL and length; otherwise, it returns None.
@@ -329,6 +346,8 @@ class Q5Joiner:
                 self._process_new_articles(client_id, message_id, *args)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_articles_eof(client_id, message_id, *args)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                self._process_abort(client_id)
             else:
                 logging.error(f"Discarding message with unexpected type: {msg_type}")
             ack()
@@ -349,6 +368,8 @@ class Q5Joiner:
                 self._process_sum_partial_length(client_id, message_id, *args)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_sum_partial_length_eof(client_id, message_id, *args)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                self._process_abort(client_id)
             else:
                 logging.error(f"Discarding message with unexpected type: {msg_type}")
             ack()

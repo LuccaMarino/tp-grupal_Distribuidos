@@ -164,6 +164,25 @@ class Q4Aggregator:
         else:
             self._checkpoint()
 
+    def _process_abort(self, client_id, message_id, ack):
+        """
+        Cleans up in-memory buffers, bucket storage on disk, persisted state for an aborted client,
+        and propagates ABORT_CLIENT to the Q4 joiner.
+        """
+        logging.debug(f"Aborting and cleaning up client {client_id}")
+        self._buffers_by_client.pop(client_id, None)
+        self._dirty_clients.discard(client_id)
+        storage = self._storages_by_client.pop(client_id, None)
+        if storage is not None:
+            storage.delete()
+        else:
+            client_dir = os.path.join(STORAGE_PATH, str(client_id))
+            if os.path.isdir(client_dir):
+                shutil.rmtree(client_dir, ignore_errors=True)
+        self._store.mark_completed(client_id)
+        self._joiner.broadcast(message_protocol.internal.serialize_abort(client_id, message_id=message_id))
+        ack()
+
     def _flush_buffer(self, client_id):
         """
         Flushes the buffer for the specified client by merging the accumulated word totals in memory with the totals stored on disk, and records the new bucket generations in the client's state. After merging, it clears the buffer to free up memory.
@@ -225,6 +244,8 @@ class Q4Aggregator:
                 self._process_data(client_id, message_id, *args, ack)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_eof(client_id, message_id, *args, ack)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                self._process_abort(client_id, message_id, ack)
             else:
                 logging.error(f"Discarding message with unexpected type {msg_type}")
                 ack()

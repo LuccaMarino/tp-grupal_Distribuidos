@@ -150,6 +150,13 @@ class WordSum:
                 self._process_data(client_id, *args, message_id=message_id)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_eof(client_id, *args, message_id=message_id)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                logging.debug(f"Propagating ABORT_CLIENT for client {client_id}")
+                abort_msg = message_protocol.internal.serialize_abort(client_id, message_id=message_id)
+                self._q3_aggregators.broadcast(abort_msg)
+                self._q4_aggregators.broadcast(abort_msg)
+                self._word_counters.broadcast(abort_msg)
+                self._q5_joiner.broadcast(abort_msg)
             else:
                 logging.error(f"Discarding message with unexpected type {msg_type}")
             ack()

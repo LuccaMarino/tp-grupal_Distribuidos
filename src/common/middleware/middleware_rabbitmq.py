@@ -308,3 +308,14 @@ class MessageMiddlewareExchangeRabbitMQ(_MessageMiddlewareRabbitMQBase, MessageM
         """
         action = f"sending to exchange {self._exchange_name} with routing key {routing_key}"
         self._publish(self._exchange_name, routing_key, message, action)
+
+    def purge(self):
+        if self._queue_name is None:
+            return
+        action = f"purging queue {self._queue_name}"
+        try:
+            self._channel.queue_purge(queue=self._queue_name)
+        except AMQPConnectionError as e:
+            raise MessageMiddlewareDisconnectedError(DISCONNECTED_MSG.format(action, e)) from e
+        except AMQPError as e:
+            raise MessageMiddlewareMessageError(RABBITMQ_ERROR_MSG.format(action, e)) from e

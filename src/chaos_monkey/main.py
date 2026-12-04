@@ -10,6 +10,8 @@ INITIAL_DELAY_SECONDS = int(os.environ["INITIAL_DELAY_SECONDS"])
 MIN_INTERVAL_SECONDS = int(os.environ["MIN_INTERVAL_SECONDS"])
 MAX_INTERVAL_SECONDS = int(os.environ["MAX_INTERVAL_SECONDS"])
 
+GATEWAY_CONTAINER = "gateway"
+
 class ChaosMonkey:
     """
     ChaosMonkey class that randomly kills containers with the label "chaos.monkey.enabled=true" at random intervals. It uses a Docker client to interact with the Docker API and perform the container kills.
@@ -35,7 +37,7 @@ class ChaosMonkey:
         if self._stop_event.wait(INITIAL_DELAY_SECONDS):
             return
         while not self._stop_event.is_set():
-            targets = self.docker_client.get_targets()
+            targets = [t for t in self.docker_client.get_targets() if t.name != GATEWAY_CONTAINER]
             if targets:
                 target = random.choice(targets)
                 logging.info("Killing container: %s", target.name)

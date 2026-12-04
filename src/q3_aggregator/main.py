@@ -169,6 +169,23 @@ class Q3Aggregator:
         else:
             self._checkpoint()
 
+    def _process_abort(self, client_id, ack):
+        """
+        Cleans up in-memory buffers, bucket storage on disk, and persisted state for an aborted client.
+        """
+        logging.debug(f"Aborting and cleaning up client {client_id}")
+        self._buffers_by_client.pop(client_id, None)
+        self._dirty_clients.discard(client_id)
+        storage = self._storages_by_client.pop(client_id, None)
+        if storage is not None:
+            storage.delete()
+        else:
+            client_dir = os.path.join(STORAGE_PATH, str(client_id))
+            if os.path.isdir(client_dir):
+                shutil.rmtree(client_dir, ignore_errors=True)
+        self._store.mark_completed(client_id)
+        ack()
+
     def _flush_buffer(self, client_id):
         """
         Flushes the buffer for a given client by merging it with the stored language flags on disk. It identifies the words that have just become shared between English and French and enqueues them as pending sends. It also records the new bucket generations in the client's state. After merging, the buffer is removed to free up memory.
@@ -239,6 +256,8 @@ class Q3Aggregator:
                 self._process_data(client_id, message_id, *args, ack)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_eof(client_id, message_id, *args, ack)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                self._process_abort(client_id, ack)
             else:
                 logging.error(f"Discarding message with unexpected type {msg_type}")
                 ack()

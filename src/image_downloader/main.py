@@ -134,6 +134,8 @@ class ImageDownloader:
             if msg_type == message_protocol.internal.MsgType.EOF:
                 sender = fields[0]
                 self.consume_eof(client_id, sender, message_id)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                logging.debug("Ignoring ABORT_CLIENT for client %s", client_id)
             elif msg_type == message_protocol.internal.MsgType.DATA:
                 if len(fields) != 1 or not isinstance(fields[0], list):
                     raise ValueError("Expected a list of image download records")

@@ -9,12 +9,14 @@ class MsgType:
         EOF (int): Represents an end-of-file message indicating no more data will be sent.
         QUERY_RESULT (int): Represents a message containing the results of a query.
         QUERY_EOF (int): Represents a message indicating that all results for a query have been sent.
+        ABORT_CLIENT (int): Represents a message indicating that the client should be aborted.
     Each internal message carries a unique `message_id`.
     """
     DATA = 1
     EOF = 2
     QUERY_RESULT = 3
     QUERY_EOF = 4
+    ABORT_CLIENT = 5
 
 class Query:
     """
@@ -79,6 +81,16 @@ def serialize_query_eof(client_id, query, sender_id, message_id=0):
         message_id,
         query,
         sender_id,
+    ])
+
+def serialize_abort(client_id, message_id=0):
+    """
+    Serializes an ABORT_CLIENT message indicating that the client disconnected or aborted and all its state should be discarded.
+    """
+    return _serialize([
+        MsgType.ABORT_CLIENT,
+        client_id,
+        message_id,
     ])
 
 def deserialize(message):

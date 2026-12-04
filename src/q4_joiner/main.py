@@ -147,6 +147,9 @@ class Q4Joiner:
                 self._process_query_result(client_id, message_id, *args)
             elif msg_type == message_protocol.internal.MsgType.EOF:
                 self._process_eof(client_id, message_id, *args)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                logging.debug(f"Aborting and cleaning up client {client_id}")
+                self._store.mark_completed(client_id)
             else:
                 logging.error(f"Discarding message with unexpected type {msg_type}")
             ack()

@@ -151,6 +151,11 @@ class Parser:
             msg_type, client_id, message_id, args = message_protocol.internal.deserialize(message)
             if msg_type == message_protocol.internal.MsgType.EOF:
                 self.consume_eof(client_id, message_id)
+            elif msg_type == message_protocol.internal.MsgType.ABORT_CLIENT:
+                logging.debug("Propagating ABORT_CLIENT for client %s", client_id)
+                abort_msg = message_protocol.internal.serialize_abort(client_id, message_id=message_id)
+                self.q2_group.broadcast(abort_msg)
+                self.abstract_group.broadcast(abort_msg)
             elif msg_type == message_protocol.internal.MsgType.DATA:
                 if len(args) != 1 or not isinstance(args[0], list):
                     raise ValueError("Expected a list of articles in the parser input message")

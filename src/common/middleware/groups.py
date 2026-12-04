@@ -132,6 +132,9 @@ class GroupMember:
         """
         self._exchange.stop_consuming_threadsafe()
 
+    def purge(self):
+        self._exchange.purge()
+
     def close(self):
         """
         Closes the underlying exchange, releasing any resources associated with it.

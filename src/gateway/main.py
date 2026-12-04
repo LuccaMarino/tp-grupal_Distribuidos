@@ -5,7 +5,9 @@ import socket
 import queue
 import threading
 
+from common.heartbeat import HeartbeatResponder
 from common.middleware import GroupSender, GroupMember
+from common.state_storage import atomic_write_json, read_json
 import message_handler
 from common import message_protocol
 
@@ -17,6 +19,8 @@ SERVER_PORT = int(os.environ["SERVER_PORT"])
 PARSER_AMOUNT = int(os.environ["PARSER_AMOUNT"])
 IMAGE_DOWNLOADER_AMOUNT = int(os.environ["IMAGE_DOWNLOADER_AMOUNT"])
 Q3_AGGREGATOR_AMOUNT = int(os.environ["Q3_AGGREGATOR_AMOUNT"])
+STORAGE_PATH = os.environ["STORAGE_PATH"]
+ACTIVE_CLIENTS_PATH = os.path.join(STORAGE_PATH, "active_clients.json")
 GATEWAY_ID = 0
 EXPECTED_QUERY_EOFS = {
     message_protocol.internal.Query.Q1: PARSER_AMOUNT,
@@ -65,12 +69,38 @@ class ConsumerController:
         if member is not None:
             member.stop_consuming_threadsafe()
 
+def persist_active_clients(clients_by_id):
+    """
+    Persists the list of currently active client IDs atomically to disk.
+    Must be called while holding `client_lock`.
+    """
+    atomic_write_json(ACTIVE_CLIENTS_PATH, sorted(clients_by_id.keys()))
+
+
+def broadcast_aborted_clients():
+    """
+    Checks if there were active clients persisted before a crash/restart, broadcasts
+    an ABORT_CLIENT message so downstream nodes clean up their state, and clears the file.
+    """
+    aborted_clients = read_json(ACTIVE_CLIENTS_PATH, default=[])
+    if not aborted_clients:
+        return
+    output_group = GroupSender(MOM_HOST, OUTPUT_GROUP, PARSER_AMOUNT)
+    try:
+        for client_id in aborted_clients:
+            logging.info(f"Broadcasting ABORT_CLIENT for interrupted client {client_id}")
+            output_group.broadcast(message_protocol.internal.serialize_abort(client_id))
+    finally:
+        output_group.close()
+    atomic_write_json(ACTIVE_CLIENTS_PATH, [])
+
 def handle_client_request(connection, clients_by_id, client_lock):
     """
     Handles incoming messages from the client. It receives Wikipedia articles and sends them to the output group. It also handles the end of records signal and sends an acknowledgment back to the client.
     """
     output_group = GroupSender(MOM_HOST, OUTPUT_GROUP, PARSER_AMOUNT)
     client_socket = connection.socket
+    client_id = connection.message_handler.client_id
     registered = False
     try:
         while True:
@@ -80,7 +110,8 @@ def handle_client_request(connection, clients_by_id, client_lock):
                 serialized_message = connection.message_handler.serialize_article_message(articles, message_id)
                 if not registered:
                     with client_lock:
-                        clients_by_id[connection.message_handler.client_id] = connection
+                        clients_by_id[client_id] = connection
+                        persist_active_clients(clients_by_id)
                     registered = True
                 output_group.send(serialized_message)
                 connection.outgoing.put((message_protocol.external.MsgType.ACK, message_id))
@@ -90,13 +121,18 @@ def handle_client_request(connection, clients_by_id, client_lock):
                 serialized_message = connection.message_handler.serialize_eof_message(message_id)
                 if not registered:
                     with client_lock:
-                        clients_by_id[connection.message_handler.client_id] = connection
+                        clients_by_id[client_id] = connection
+                        persist_active_clients(clients_by_id)
                     registered = True
                 output_group.broadcast(serialized_message)
                 connection.outgoing.put((message_protocol.external.MsgType.ACK, message_id))
                 return
     except socket.error:
         logging.error("The connection with the client was lost.")
+        if registered:
+            with client_lock:
+                clients_by_id.pop(client_id, None)
+                persist_active_clients(clients_by_id)
     except Exception as e:
         logging.error(e)
     finally:
@@ -173,6 +209,7 @@ def handle_client_response(clients_by_id, client_lock, consumer_controller):
     input_group = GroupMember(MOM_HOST, INPUT_GROUP, GATEWAY_ID)
     ended_querys = {}
     seen_results = {}   # client_id -> {query: set de message_id} de los resultados ya enviados al cliente
+
     def _consume_result(message, ack, nack):
         client_id = None
         try:
@@ -188,6 +225,7 @@ def handle_client_response(clients_by_id, client_lock, consumer_controller):
                 if client_finished:
                     with client_lock:
                         clients_by_id.pop(client_id, None)
+                        persist_active_clients(clients_by_id)
                     connection.outgoing.put(None)
             else:
                 query, records = fields
@@ -203,12 +241,14 @@ def handle_client_response(clients_by_id, client_lock, consumer_controller):
             if client_id is not None:
                 with client_lock:
                     clients_by_id.pop(client_id, None)
+                    persist_active_clients(clients_by_id)
             nack()
         except Exception as e:
             logging.error(e)
             ack()
             input_group.stop_consuming()
     try:
+        input_group.purge()
         consumer_controller.register(input_group)
         input_group.start_consuming(_consume_result)
     except Exception:
@@ -219,7 +259,7 @@ def handle_client_response(clients_by_id, client_lock, consumer_controller):
         except Exception:
             logging.exception("Error closing Rabbit consumer")
 
-def handle_client_send(connection):
+def handle_client_send(connection, clients_by_id, client_lock):
     """
     Handles outgoing messages to the client. It retrieves messages from the outgoing queue and sends them to the client socket. It handles different message types, including query results and end-of-query notifications.
     """
@@ -243,6 +283,9 @@ def handle_client_send(connection):
                 message_protocol.external.send_msg(connection.socket, msg_type)
     except socket.error:
         logging.error("Connection with the client was lost")
+        with client_lock:
+            if clients_by_id.pop(connection.message_handler.client_id, None) is not None:
+                persist_active_clients(clients_by_id)
     finally:
         connection.closed.set()
 
@@ -265,31 +308,41 @@ def handle_sigterm(server_socket, clients_by_id, client_lock, sigterm_received):
                 pass
 
 def main():
+    logging.basicConfig(level=logging.INFO)
+    heartbeat_responder = HeartbeatResponder()
+    heartbeat_responder.start()
     clients_by_id = {}
     client_lock = threading.Lock()
     sigterm_received = threading.Event()
     consumer_controller = ConsumerController()
     response_handler_thread = threading.Thread(target=handle_client_response, args=(clients_by_id, client_lock, consumer_controller,), daemon=True)
     response_handler_thread.start()
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
-        server_socket.bind((SERVER_HOST, SERVER_PORT))
-        server_socket.listen()
-        signal.signal(signal.SIGTERM, lambda signum, frame: handle_sigterm(server_socket, clients_by_id, client_lock, sigterm_received))
-        while True:
-            try:
-                client_socket, _ = server_socket.accept()
-                message_handler_instance = message_handler.MessageHandler()
-                connection = ClientConnection(client_socket, message_handler_instance)
-                threading.Thread(target=handle_client_send, args=(connection,), daemon=True).start()
-                threading.Thread(target=handle_client_request, args=(connection, clients_by_id, client_lock), daemon=True).start()
-            except socket.error:
-                if sigterm_received.is_set():
-                    logging.info("SIGTERM received. Shutting down the server...")
-                    break                    
-            except Exception as e:
-                logging.error(f"An error occurred: {e}")
-    consumer_controller.request_stop()
-    response_handler_thread.join()
+    broadcast_aborted_clients()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
+            server_socket.bind((SERVER_HOST, SERVER_PORT))
+            server_socket.listen()
+            signal.signal(
+                signal.SIGTERM,
+                lambda signum, frame: handle_sigterm(server_socket, clients_by_id, client_lock, sigterm_received),
+            )
+            while True:
+                try:
+                    client_socket, _ = server_socket.accept()
+                    message_handler_instance = message_handler.MessageHandler()
+                    connection = ClientConnection(client_socket, message_handler_instance)
+                    threading.Thread(target=handle_client_send, args=(connection, clients_by_id, client_lock), daemon=True).start()
+                    threading.Thread(target=handle_client_request, args=(connection, clients_by_id, client_lock), daemon=True).start()
+                except socket.error:
+                    if sigterm_received.is_set():
+                        logging.info("SIGTERM received. Shutting down the server...")
+                        break
+                except Exception as e:
+                    logging.error(f"An error occurred: {e}")
+    finally:
+        consumer_controller.request_stop()
+        response_handler_thread.join()
+        heartbeat_responder.stop()
     return 0
 
 

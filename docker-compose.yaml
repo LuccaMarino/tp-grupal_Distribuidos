@@ -27,10 +27,16 @@ x-monitor-env: &monitor-env
 
 services:
   gateway:
+    labels:
+      chaos.monkey.enabled: "true"
+      chaos.monkey.group: "gateway"
+      chaos.monkey.id: "gateway"
     build:
       context: ./src/
       dockerfile: gateway/Dockerfile
     container_name: gateway
+    volumes:
+      - gateway_data:/data
     environment:
       MOM_HOST: "rabbitmq"
       INPUT_GROUP: "results_group"
@@ -41,6 +47,8 @@ services:
       PARSER_AMOUNT: 3
       IMAGE_DOWNLOADER_AMOUNT: 1
       Q3_AGGREGATOR_AMOUNT: 2
+      HEARTBEAT_PORT: "9000"
+      STORAGE_PATH: "/data"
     depends_on:
       rabbitmq:
         condition: service_healthy
@@ -669,3 +677,4 @@ volumes:
   word_counter_1_data:
   word_counter_2_data:
   q4_joiner_0_data:
+  gateway_data:
