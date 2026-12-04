@@ -216,6 +216,15 @@ Persisten su estado por lote recibido antes de hacer ACK a Rabbit.
     - El nuevo líder reinicia el contenedor del ex-líder. Cuando este se levanta con el ID más alto, inicia una elección, vuelve a ser líder y el otro continúa como seguidor.
 - Cae un worker justo mientras caía el monitor líder: El nuevo líder gana y después detecta que ese worker no responde PONG y lo reinicia igual; como los mensajes de ese worker quedaron Unacked en Rabbit, no se pierde ningún dato.
 
+#### 5. Gateway
+
+El gateway forma parte de la tolerancia a fallos del sistema:
+
+- Responde a los heartbeats de los  monitores, por lo que puede ser reiniciado automáticamente si se cae abruptamente.
+- Al volver a levantarse, el gateway purga su cola de entrada en Rabbit antes de comenzar a consumir, descartando todo tipo de mensajes que hayan quedado de clientes que ya se perdieron con la caída. Mantiene en un volumen la lista de `client_id` que están en curso. Esta lista se limpia parcialmente cuando el cliente finaliza todas sus queries o cuando se detecta el cierre de su socket.
+- Si el gateway cae, al reiniciarse lee los `client_id` que habían quedado activos en `active_clients`, emite un broadcast de `ABORT_CLIENT` hacia el pipeline y vacía el registro. Los nodos *stateless* propagan el `ABORT_CLIENT` mediante broadcast hacia todas sus etapas posteriores. Los nodos *stateful* reciben el `ABORT_CLIENT`, liberan sus buffers en memoria, eliminan sus archivos persistidos en disco y registran el ID del cliente como completado.
+- El sistema vuelve a un estado válido cuando se reinicia el gateway, y **se pueden volver a conectar nuevos clientes**.
+
 ## 9. Tamaño y rendimiento
 
 Cómo escala el sistema:
