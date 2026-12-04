@@ -15,8 +15,9 @@ Este documento sigue el modelo 4+1 Views. Describe el sistema desde distintos pu
 5. [Vista de procesos](#5-vista-de-procesos)
 6. [Vista de desarrollo](#6-vista-de-desarrollo)
 7. [Vista física](#7-vista-física)
-8. [Tamaño y rendimiento](#8-tamaño-y-rendimiento)
-9. [Tareas y división entre integrantes](#9-tareas-y-división-entre-integrantes)
+8. [Vista de tolerancia a fallas](#8-vista-de-tolerancia-a-fallas)
+9. [Tamaño y rendimiento](#9-tamaño-y-rendimiento)
+10. [Tareas y división entre integrantes](#10-tareas-y-división-entre-integrantes)
 
 
 ## 1. Alcance
@@ -90,35 +91,7 @@ Como los datos de un cliente se reparten entre varias réplicas, hay que saber c
 
 El diagrama muestra cómo se comunica un cliente con el sistema y en qué momento recibe cada resultado. Al conectarse, el `Gateway` le asigna un `client_id`, que acompaña a todos sus mensajes dentro del sistema. El cliente envía los artículos en lotes y el `Gateway` los reenvía al sistema. Mientras el cliente sigue enviando, ya pueden volver resultados de Q1, Q2 y Q3, porque se resuelven artículo por artículo y en el caso de Q3 no se necesita el procesamiento de la totalidad de los datos para el envío de resultados. Cuando el cliente termina, envía un EOF, que el `Gateway` propaga al sistema. Después de eso se completan los resultados de Q1, Q2 y Q3, y llegan los de Q4 y Q5, que necesitan todos los datos para calcular. Cuando llegaron las 5 consultas, el `Gateway` le avisa al cliente que terminó.
 
-### 5.3 Caída y reinicio de un control
 
-![Secuencia de caída y reinicio de un control](diagramas/caida_seq.png)
-
-En este diagrama se puede observar la comunicación entre un nodo monitoreado y el monitor líder. Se puede ver comportamiento normal, caída del nodo, detección y recuperación. Esto se explica más a fondo en la sección siguiente.
-
-### 5.4 Detección y reinicio de controles caídos
-
-Cada control corre un hilo que responde a mensajes de heartbeat por UDP. De esta forma, para saber si un control está vivo, se le envía un `PING` y se espera recibir un `PONG` del mismo. No se usa Docker para verificar si el nodo está vivo.  
-
-Esta verificación la hacen los `Monitor`, que tienen varias réplicas. Solo uno de ellos es líder, y este es el que se encarga de ver la disponibilidad de los controles mediante el envío y recepción del heartbeat. Cada cierto tiempo, envía un `PING` a todos los controles y espera la respuesta con un tiempo límite. Si un control no responde 3 veces seguidas, el líder lo da por caído y lo reinicia con Docker. Se exigen varias respuestas perdidas para que la pérdida de un único paquete UDP no provoque el reinicio de un control que estaba funcionando. Las otras réplicas `Monitor` se encargan de detectar una caída del líder y reelegir un nuevo líder entre ellas.
-
-El líder se elige con el algoritmo Bully, siendo este el monitor de mayor id entre los que están vivos. El líder avisa periódicamente a los demás monitores que sigue activo, y si dejan de recibir este aviso durante un tiempo, inician una nueva elección. Así, otro monitor toma el lugar del líder caído, y como los monitores también son controles monitoreados, el nuevo líder reinicia al anterior.
-
-### 5.5 Persistencia y recuperación del estado
-
-Como un control puede caerse en cualquier momento, todo lo que necesita para poder continuar luego de una caída se guarda en disco y se recupera al reiniciarse.
-
-**Persistencia y ack:** Los controles stateful guardan, por cada cliente, un archivo con su estado, los ids de los mensajes ya procesados, los EOF recibidos y los envíos pendientes. El archivo se escribe primero en un archivo temporal y luego se reemplaza con un rename atómico, por lo que nunca queda escrito un archivo a medias. Recién después de persistir se hace el ack del mensaje a RabbitMQ. Si el control se cae antes, RabbitMQ reentrega el mensaje. Los controles stateless no guardan nada, sino que hacen el ack después de enviar todos los mensajes que generan a partir del mensaje recibido. Si se caen antes, RabbitMQ lo reentrega y lo reprocesan, generando los mismos mensajes con el mismo id.
-
-**Deduplicación:** Como un mismo mensaje puede llegar más de una vez a un nodo, cada control descarta los mensajes cuyo id ya figura como procesado. Para lograr esto, los ids de los mensajes enviados son deterministas. Los controles stateless conservan el id del mensaje que recibieron, y los stateful guardan el mensaje con su id en la lista de envíos pendientes (en el archivo de estado del cliente) antes de enviarlo. Si un control se cae después de enviar pero antes de registrar el envío, al reiniciarse vuelve a enviar los pendientes con el mismo id, y el control siguiente lo descarta. Los EOF se deduplican por control emisor y no por id, porque todos los EOF de una etapa llevan el mismo id. Si fuera por id, se descartarían los EOF siguientes luego del primero que se recibió. Además contando emisores distintos que enviaron su EOF se sabe cuándo llegaron todos los esperados.
-
-**Aggregators:** Persistir con cada mensaje es lento para el caso de los aggregators de Q3 y Q4, donde el estado son conteos de palabras guardados en buckets en disco. Por eso estos controles acumulan en memoria y hacen un checkpoint cada cierta cantidad de mensajes, dejando los acks pendientes hasta ese momento. En cada checkpoint, los buckets modificados se escriben como archivos nuevos con un número de generación, y luego se persiste el estado del cliente indicando qué generación de cada bucket es la vigente, junto con los ids procesados. Si un aggregator se cae antes de persistir el estado, se siguen usando los buckets anteriores, y los nuevos (que todavía no figuraban como vigente) se descartan al iniciar nuevamente. Si se cae después de persistir, ya se usan los nuevos y los anteriores se borran.
-
-**Q5 joiner:** Los artículos nuevos se agregan al final de un archivo hasta conocer el promedio. Para no duplicarlos si el control se cae entre la escritura y la persistencia, el estado guarda el tamaño confirmado del archivo, y al reiniciarse se trunca lo que quedó escrito de más.
-
-**Gateway:** Es el último paso antes del cliente, y como los otros controles, puede recibir duplicados. Por eso también descarta los resultados repetidos por id y los EOF repetidos por emisor, y así cada resultado y cada fin de consulta le llega al cliente una sola vez. Cuando termina una consulta, olvida los ids de sus resultados y descarta cualquier resultado de esa consulta que llegue después (ya que solo puede ser un reenvío). Cuando terminan las 5 consultas, da de baja al cliente y descarta todo lo que llegue de él.
-
-**Liberación de recursos:** Cuando un control termina con un cliente, borra su archivo de estado y sus archivos de datos (buckets o artículos, si tienen), y lo registra como cliente terminado.
 
 ## 6. Vista de desarrollo
 
@@ -178,7 +151,72 @@ En el sistema, `send_partitioned` se utiliza principalmente en Q3 y Q4 para dist
 Cada control corre en su propio contenedor Docker, y solo se comunican entre sí a través de RabbitMQ, por lo que pueden repartirse en distintas máquinas sin cambiar nada. El cliente se conecta al Gateway por TCP, y el `image downloader` es el único que sale a la API de Wikimedia. Los `Monitor` corren en sus propios contenedores y se comunican por UDP, tanto con los controles (heartbeats) como entre ellos (elección y avisos del líder).
 
 
-## 8. Tamaño y rendimiento
+## 8. Vista de tolerancia a fallas
+
+En esta sección explicamos como se soportan caídas de nodos en todo el sistema.
+
+### 8.1 Caída y reinicio de un control
+
+![Secuencia de caída y reinicio de un control](diagramas/caida_seq.png)
+
+En este diagrama se puede observar la comunicación entre un nodo monitoreado y el monitor líder. Se puede ver comportamiento normal, caída del nodo, detección y recuperación. Esto se explica más a fondo en la sección siguiente.
+
+### 8.2 Detección y reinicio de controles caídos
+
+Cada control corre un hilo que responde a mensajes de heartbeat por UDP. De esta forma, para saber si un control está vivo, se le envía un `PING` y se espera recibir un `PONG` del mismo. No se usa Docker para verificar si el nodo está vivo.  
+
+Esta verificación la hacen los `Monitor`, que tienen varias réplicas. Solo uno de ellos es líder, y este es el que se encarga de ver la disponibilidad de los controles mediante el envío y recepción del heartbeat. Cada cierto tiempo, envía un `PING` a todos los controles y espera la respuesta con un tiempo límite. Si un control no responde `MAX_MISSED_PINGS` veces seguidas, el líder lo da por caído y lo reinicia con Docker. Se exigen varias respuestas perdidas para que la pérdida de un único paquete UDP no provoque el reinicio de un control que estaba funcionando. Las otras réplicas `Monitor` se encargan de detectar una caída del líder y reelegir un nuevo líder entre ellas.
+
+El líder se elige con el algoritmo Bully, siendo este el monitor de mayor id entre los que están vivos. El líder avisa periódicamente a los demás monitores que sigue activo, y si dejan de recibir este aviso durante un tiempo, inician una nueva elección. Así, otro monitor toma el lugar del líder caído, y como los monitores también son controles monitoreados, el nuevo líder reinicia al anterior.
+
+### 8.3 Persistencia y recuperación del estado
+
+Como un control puede caerse en cualquier momento, todo lo que necesita para poder continuar luego de una caída se guarda en disco y se recupera al reiniciarse.
+
+**Persistencia y ack:** Utilizando la clase `ClientStateStorage`, los controles stateful guardan, por cada cliente, un archivo JSON con su estado, los ids de los mensajes ya procesados, los EOF recibidos y los envíos pendientes. El archivo se escribe primero en un archivo temporal y luego se reemplaza con un rename atómico, por lo que nunca queda escrito un archivo a medias. Recién después de persistir se hace el ack del mensaje a RabbitMQ. Si el control se cae antes, RabbitMQ reentrega el mensaje. Los controles stateless no guardan nada, sino que hacen el ack después de enviar todos los mensajes que generan a partir del mensaje recibido. Si se caen antes, RabbitMQ lo reentrega y lo reprocesan, generando los mismos mensajes con el mismo id.
+
+**Deduplicación:** Como un mismo mensaje puede llegar más de una vez a un nodo, cada control descarta los mensajes cuyo id ya figura como procesado. Para lograr esto, los ids de los mensajes enviados son deterministas. Los controles stateless conservan el id del mensaje que recibieron, y los stateful guardan el mensaje con su id en la lista de envíos pendientes (en el archivo de estado del cliente) antes de enviarlo. Si un control se cae después de enviar pero antes de registrar el envío, al reiniciarse vuelve a enviar los pendientes con el mismo id, y el control siguiente lo descarta. Los EOF se deduplican por control emisor y no por id, porque todos los EOF de una etapa llevan el mismo id. Si fuera por id, se descartarían los EOF siguientes luego del primero que se recibió. Además contando emisores distintos que enviaron su EOF se sabe cuándo llegaron todos los esperados.
+
+**Aggregators:** Persistir con cada mensaje es lento para el caso de los aggregators de Q3 y Q4, donde el estado son conteos de palabras guardados en buckets en disco. Por eso estos controles acumulan en memoria y hacen un checkpoint cada cierta cantidad de mensajes, dejando los acks pendientes hasta ese momento. En cada checkpoint, los buckets modificados se escriben como archivos nuevos con un número de generación, y luego se persiste el estado del cliente indicando qué generación de cada bucket es la vigente, junto con los ids procesados. En el caso de Q3_Aggregator, en cada checkpoint tambien se mandan los mensajes pendientes, ya que no necesita esperar los EOFs del cliente para ello. Si un aggregator se cae antes de persistir el estado, se siguen usando los buckets anteriores, y los nuevos (que todavía no figuraban como vigente) se descartan al iniciar nuevamente. Si se cae después de persistir, ya se usan los nuevos y los anteriores se borran.
+
+**Q5 joiner:** Los artículos nuevos se agregan al final de un archivo hasta conocer el promedio. Para no duplicarlos si el control se cae entre la escritura y la persistencia, el estado guarda el tamaño confirmado del archivo, y al reiniciarse se trunca lo que quedó escrito de más.
+
+**Gateway:** Es el último paso antes del cliente, y como los otros controles, puede recibir duplicados. Por eso también descarta los resultados repetidos por id y los EOF repetidos por emisor, y así cada resultado y cada fin de consulta le llega al cliente una sola vez. Cuando termina una consulta, olvida los ids de sus resultados y descarta cualquier resultado de esa consulta que llegue después (ya que solo puede ser un reenvío). Cuando terminan las 5 consultas, da de baja al cliente y descarta todo lo que llegue de él.
+
+**Liberación de recursos:** Cuando un control termina con un cliente, borra su archivo de estado y sus archivos de datos (buckets o artículos, si tienen), y lo registra como cliente erminado. TODO
+
+### 8.4 Casos de caídas
+
+#### 1. Nodos Stateless (parser, word_sum, image_downloader)
+- No guardan estado en disco; al recuperarse usa los ACK de Rabbit y en los message_id que van en los mensajes para que los nodos siguientes dedupliquen.
+- Caen antes de publicar el resultado en la cola siguiente: El mensaje original quedó Unacked en Rabbit. Al perderse la conexión, Rabbit lo reencola en Ready, y otro worker (o el mismo cuando se levanta) lo toma y lo procesa desde cero.
+- Caen después de publicar, pero antes de hacer ACK al mensaje entrante: Rabbit reenvía el mensaje entrante y se vuelve a emitir la salida con el mismo message_id. El nodo receptor si es stateful después va a detectar el ID duplicado y lo descarta.
+
+#### 2. Nodos Stateful con Buckets (q3_aggregator, q4_aggregator)
+- Acumulan palabras en RAM, vuelcan según el hash a buckets en disco cada 50.000 palabras y persisten su estado en JSON (con rename atómico) cada 1.000 mensajes antes de hacer ACK, estos son los checkpoints que mencionamos anteriormente.
+- Cae con datos en RAM (antes del flush a buckets y del checkpoint): Nada fue a disco ni tuvo ACK. Al reiniciar, lee su último JSON confirmado y Rabbit le reenvía los mensajes pendientes desde ese punto.
+- Cae durante o después de volcar palabras a los buckets, pero antes de actualizar el JSON: Los nuevos archivos de buckets en disco quedaron a medio escribir, o se terminaron de escribir, pero no se persistió en el JSON. Al reiniciar, lee el JSON y borra todos los buckets que no se persistieron, quedando vigente la generación anterior, ya guardada en el JSON. Al recibir los reenvíos de RabbitMQ, vuelve a escribir los nuevos archivos.
+- Cae después de guardar el JSON, pero antes de enviar los ACK a RabbitMQ: Rabbit reenvía los mensajes del bloque, pero el nodo los compara contra los message_id guardados en el JSON y los descarta por duplicados (enviando solo el ACK).
+- Cae después de enviar el resultado y borrar los archivos del cliente: Como conservó una marca liviana de cliente terminado, si llega algún reenvío tardío lo ignora y le hace ACK directo sin recrear todos los archivos de más arriba.
+
+#### 3. Nodos Stateful Secuenciales / Joiners (q4_joiner, q5_joiner, word_counter)
+Persisten su estado por lote recibido antes de hacer ACK a Rabbit.
+- q5_joiner:
+    - Cae después de un append de artículos en /new_articles, pero antes de actualizar el JSON: Al levantarse, lee el tamaño confirmado desde el JSON y trunca el archivo de artículos en /new_articles a ese tamaño exacto, eliminando el lote “a medias” antes de reprocesar lo que Rabbit envía de vuelta, ya que nunca se envio el ACK de ese batch .
+    - Cae tras actualizar el JSON, pero antes del ACK: Al reiniciar, reconoce el message_id en el JSON y descarta el duplicado.
+    - Cae tras recibir todos los EOF (y el promedio global), antes de terminar de emitir los artículos filtrados: Al reiniciar con todos los EOF ya registrados en el JSON, aparece de vuelta la lectura de /new_articles, se reinicia la lectura desde la línea ‘offset’ persistida en JSON, se completa el nuevo batch y se emite hacia results_group (acá el gateway deduplica por message_id) y una vez finalizada la lectura y el envío de resultados, se borra el archivo de artículos y el estado del cliente.
+- q4_joiner / word_counter:
+    - Acumulan conteos/resultados parciales por cliente en su JSON de estado (con escritura temporal + rename atómico) y hacen ACK después de persistir. Ante una caída antes de persistir en JSON pero después de procesar el lote y enviar el resultado, reprocesan el lote; ante una caída después de persistir y antes del ACK, deduplican por message_id. Al completar los EOF, emiten el resultado y eliminan los datos del cliente.
+
+#### 4. Monitores
+- Chequean que los nodos están vivos por UDP (PING y PONG en puerto 9000) y se controla el líder de los monitores con el algoritmo Bully también por UDP (puerto 9001).
+- Cae un monitor seguidor (no líder): El monitor líder detecta la falta de PONG tras MAX_MISSED_PINGS y reinicia el contenedor. Al levantarse, el seguidor envía un ELECTION inicial, recibe ALIVE/COORDINATOR del líder actual y vuelve a responder pings sin interrumpir el resto del monitoreo.
+- Cae el monitor líder:
+    - Los seguidores dejan de recibir el latido COORDINATOR periódico; al vencer LEADER_TIMEOUT, el seguidor de mayor ID vivo gana la elección, se proclama nuevo líder y asume inmediatamente los PING hacia todos los contenedores (incluido el anterior líder que se cayó).
+    - El nuevo líder reinicia el contenedor del ex-líder. Cuando este se levanta con el ID más alto, inicia una elección, vuelve a ser líder y el otro continúa como seguidor.
+- Cae un worker justo mientras caía el monitor líder: El nuevo líder gana y después detecta que ese worker no responde PONG y lo reinicia igual; como los mensajes de ese worker quedaron Unacked en Rabbit, no se pierde ningún dato.
+
+## 9. Tamaño y rendimiento
 
 Cómo escala el sistema:
 
@@ -187,7 +225,7 @@ Cómo escala el sistema:
 - **Cantidad de réplicas:** A mayor cantidad de réplicas, mayor distribución del procesamiento en cada etapa, a costa de mayor cantidad de mensajes para coordinar el fin de cada etapa. 
 
 
-## 9. Tareas y división entre integrantes
+## 10. Tareas y división entre integrantes
 
 | Integrante | Paquetes |
 |---|---|
